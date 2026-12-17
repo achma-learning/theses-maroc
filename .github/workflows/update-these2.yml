@@ -3,7 +3,11 @@
 # update_theses.py rebuilds the dataset from the sources and compares it with these2/data/theses.json:
 # identical -> "changed=false", the data file is untouched and the charts are NOT redrawn.
 # Different -> new JSON + matplotlib charts in these2/.
-# Commits: only when the data changed, plus these2/data/status.json (date of the last check, shown as
+# New thesis (a N° that archive/fmpm/theses-fmpm-specialites.csv does not have yet)? classer_nouvelles.py reads
+# page 1 of its PDF (jury), votes as classer_fmpm.py did for the October batch, appends a row to that file and to
+# theses-fmpm-page-de-garde.csv (Note: "classée automatiquement le …"), then reclassify.py applies it to the site.
+# The userscripts and achma-learning/these2.0 read that file from here, so they follow on their own.
+# Commits: only when the data or the classification changed, plus these2/data/status.json (date of the last check, shown as
 # "vérifié le …") on Mondays and on manual runs; quiet days commit nothing. A push -> pages.yml republishes.
 # GitHub disables a scheduled workflow after 60 days without repo activity: the Monday commit is activity,
 # and every scheduled run also re-enables this workflow through the API (keep-alive step).
@@ -33,7 +37,7 @@ concurrency:
 jobs:
   update:
     runs-on: ubuntu-24.04 # pinned: ubuntu-latest becomes Ubuntu 26 from 2026-10-19; an unattended daily job should not switch OS by surprise
-    timeout-minutes: 30
+    timeout-minutes: 60 # up to 40 new cover pages a day (~20 s each)
     steps:
       - uses: actions/checkout@v5
 
@@ -49,22 +53,46 @@ jobs:
         id: data
         run: python pipeline/scripts/update_theses.py --json these2/data/theses.json
 
+      - name: New theses waiting for a specialty?
+        id: todo
+        run: python archive/specialites/classer_nouvelles.py --list
+
+      - name: Install the PDF and OCR tools (scanned cover pages)
+        if: steps.todo.outputs.count != '0'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq poppler-utils tesseract-ocr tesseract-ocr-fra tesseract-ocr-ara
+
+      - name: Classify the new theses (cover page + vote)
+        id: classify
+        if: steps.todo.outputs.count != '0'
+        run: python archive/specialites/classer_nouvelles.py
+
+      - name: Apply the new specialties to the site data
+        if: steps.classify.outputs.changed == 'true'
+        run: python pipeline/scripts/reclassify.py
+
       - name: Draw dashboard (matplotlib)
-        if: steps.data.outputs.changed == 'true' || inputs.redraw_charts
+        if: steps.data.outputs.changed == 'true' || steps.classify.outputs.changed == 'true' || inputs.redraw_charts
         run: python pipeline/scripts/build_charts.py --json these2/data/theses.json --out these2/stats
 
       - name: Commit
         id: commit
         env:
           CHANGED: ${{ steps.data.outputs.changed }}
+          CLASSIFIED: ${{ steps.classify.outputs.changed }}
+          COUNT: ${{ steps.classify.outputs.count }}
           EVENT: ${{ github.event_name }}
           BRANCH: ${{ github.ref_name }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          if [ "$CHANGED" = "true" ]; then
-            git add these2/data these2/stats
-            git commit -m "data: official site changed, refresh $(date -u +%F)"
+          if [ "$CHANGED" = "true" ] || [ "$CLASSIFIED" = "true" ]; then
+            git add these2/data these2/stats archive/fmpm/theses-fmpm-specialites.csv archive/fmpm/theses-fmpm-page-de-garde.csv
+            msg="data: official site changed, refresh $(date -u +%F)"
+            [ "$CHANGED" = "true" ] || msg="data: classification $(date -u +%F)"
+            [ "$CLASSIFIED" = "true" ] && msg="$msg, $COUNT new thesis/theses classified"
+            git commit -m "$msg"
           elif [ "$(date -u +%u)" = "1" ] || [ "$EVENT" = "workflow_dispatch" ]; then
             git add these2/data/status.json these2/stats
             git diff --cached --quiet || git commit -m "data: weekly check $(date -u +%F), no change"

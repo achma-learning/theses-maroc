@@ -33,3 +33,15 @@ Chaque choix discutable porte une remarque dans la table. Pour changer un rattac
 ## Dans la page de recherche
 
 `spe:"oncologie medicale"`, `option:chirurgie` (`medecine`, `biologie`), facettes « Spécialités (liste FMPM) » et « Options », ligne « Spécialité FMPM » dans la fiche, avec le libellé d'origine et la remarque. `cat:` cherche toujours le libellé de la source.
+
+## Classement automatique des nouvelles thèses FMPM
+
+Chaque jour, après la lecture du site officiel, le job `.github/workflows/update-these2.yml` lance `classer_nouvelles.py`. Pour chaque thèse que `archive/fmpm/theses-fmpm-specialites.csv` n'a pas encore :
+
+1. il lit la page 1 de son PDF (le jury, avec le titre de chaque membre ; OCR pour les pages scannées) ;
+2. il ajoute la ligne à `archive/fmpm/theses-fmpm-page-de-garde.csv` ;
+3. il fait le même vote que pour les 4 013 thèses d'octobre (rapporteur, président, catégorie de la bibliothèque, titre ; mêmes statuts : confirmée, probable, à vérifier) et ajoute la ligne à `theses-fmpm-specialites.csv`, avec dans « Note » : « classée automatiquement le … ».
+
+Les userscripts (`userscripts/`) et le site These2.0 (achma-learning/these2.0) lisent ce fichier : ils suivent seuls. Les lignes déjà présentes ne sont jamais revotées ; un PDF pas encore en ligne est relu chaque jour pendant 45 jours. Les thèses « à vérifier » sont listées dans le résumé du run (onglet Actions) ; la vérification se fait dans le dépôt achma-learning/these (`verifications-manuelles.csv`).
+
+Les scripts `classer_fmpm.py`, `page_de_garde.py`, `specialite_probable.py`, `export_non_classees.py` et les tables `jury-opac.csv`, `pdf-partage.csv`, `verifications-manuelles.csv` sont des copies identiques de ceux du dépôt achma-learning/these.
