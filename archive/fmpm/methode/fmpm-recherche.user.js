@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         FMPM thèses — recherche en ligne + export CSV
 // @namespace    https://github.com/achma-learning/these
-// @version      1.2.1
+// @version      1.2.2
 // @description  Ajoute une barre de recherche au catalogue officiel des thèses FMPM (toutes les années, lues en direct sur le site) et exporte le CSV brut pour mettre à jour la copie locale du dépôt.
 // @match        https://wd.fmpm.uca.ma/biblio/theses/*
 // @match        http://wd.fmpm.uca.ma/biblio/theses/*
@@ -10,10 +10,8 @@
 // @exclude      https://wd.fmpm.uca.ma/biblio/theses/annee-htm/art/*
 // @exclude      http://wd.fmpm.uca.ma/biblio/theses/annee-htm/art/*
 // @grant        none
-// @license MIT
+// @license      MIT
 // @run-at       document-idle
-// @downloadURL https://update.greasyfork.org/scripts/600588/FMPM%20th%C3%A8ses%20%E2%80%94%20recherche%20en%20ligne%20%2B%20export%20CSV.user.js
-// @updateURL https://update.greasyfork.org/scripts/600588/FMPM%20th%C3%A8ses%20%E2%80%94%20recherche%20en%20ligne%20%2B%20export%20CSV.meta.js
 // ==/UserScript==
 
 /*

@@ -72,14 +72,23 @@ def decode(raw: bytes) -> str:
         return raw.decode("cp1252", errors="replace")
 
 
+RETRY_STATUSES = {429, 500, 502, 503, 504}
+
+
 def get(url: str, method: str = "GET", retries: int = 3, **kw) -> requests.Response | None:
+    last: requests.Response | None = None
     for attempt in range(retries):
         try:
-            return session.request(method, url, timeout=60, **kw)
+            r = session.request(method, url, timeout=60, **kw)
+            last = r
+            if r.status_code not in RETRY_STATUSES:
+                return r
+            print(f"  ! {url} attempt {attempt + 1}: HTTP {r.status_code}", file=sys.stderr)
         except requests.RequestException as e:  # the faculty servers reset connections sometimes
             print(f"  ! {url} attempt {attempt + 1}: {e}", file=sys.stderr)
+        if attempt + 1 < retries:
             time.sleep(2 ** (attempt + 1))
-    return None
+    return last
 
 
 # ---------------------------------------------------------------- language guess
@@ -95,6 +104,23 @@ def guess_language(title: str) -> str:
 
 
 # ---------------------------------------------------------------- official pages
+def _norm_header(text: str) -> str:
+    return re.sub(r"[\u0300-\u036f]", "", unicodedata.normalize("NFD", clean(text))).lower()
+
+
+def _detect_columns(soup: BeautifulSoup) -> tuple[int, int, int]:
+    """Read (num_idx, author_idx, title_idx) from the table header row, falling back to (0, 1, 2)."""
+    for tr in soup.find_all("tr"):
+        cells = tr.find_all(["td", "th"], recursive=False)
+        labels = [_norm_header(c.get_text()) for c in cells]
+        i_aut = next((i for i, t in enumerate(labels) if re.search(r"\bauteurs?\b", t)), -1)
+        i_tit = next((i for i, t in enumerate(labels) if re.search(r"\btitres?\b", t)), -1)
+        if i_aut >= 0 and i_tit >= 0 and i_aut != i_tit:
+            i_num = next((i for i, t in enumerate(labels) if re.match(r"^(ord|n°|no|num|numero)\b", t)), 0)
+            return i_num, i_aut, i_tit
+    return 0, 1, 2
+
+
 def fetch_official_year(year: int) -> list[dict] | None:
     """Return the rows of one official year page, or None if the page is missing/unreachable."""
     r = get(f"{OFFICIAL_BASE}{year}.htm")
@@ -102,15 +128,17 @@ def fetch_official_year(year: int) -> list[dict] | None:
         print(f"  official {year}: {'unreachable' if r is None else r.status_code}")
         return None
     soup = BeautifulSoup(decode(r.content), "html.parser")
+    i_num, i_aut, i_tit = _detect_columns(soup)
+    need = max(i_num, i_aut, i_tit) + 1
     rows = []
     for tr in soup.find_all("tr"):
         cells = tr.find_all(["td", "th"], recursive=False)
-        if len(cells) < 3:
+        if len(cells) < max(3, need):
             continue
-        num = clean(cells[0].get_text())
+        num = clean(cells[i_num].get_text())
         if not num.isdigit():
             continue  # header rows
-        title_cell = cells[2]
+        title_cell = cells[i_tit]
         for a in title_cell.find_all("a"):
             a.decompose()
         pdf = ""
@@ -121,7 +149,7 @@ def fetch_official_year(year: int) -> list[dict] | None:
         rows.append({
             "year": year,
             "ord": int(num),
-            "author": clean(cells[1].get_text()),
+            "author": clean(cells[i_aut].get_text()),
             "title": clean(title_cell.get_text()),
             "href": pdf,
         })
@@ -293,19 +321,23 @@ def read_userscript_csv(path: Path) -> dict[int, list[dict]]:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     here = Path(__file__).resolve().parent.parent
-    ap.add_argument("--json", default=str(here.parent / "these2/data/theses.json"), help="output file")
+    is_vercel = (here / "json").is_dir()
+    ap.add_argument("--json", default=str((here / "json/file.json") if is_vercel else (here.parent / "these2/data/theses.json")),
+                    help="output file")
     ap.add_argument("--seed", default=None, help="existing data to start from (default: the output file)")
     ap.add_argument("--no-opac", action="store_true", help="skip the library catalogue enrichment")
+    ap.add_argument("--force-opac", action="store_true", help="check OPAC for recent years even on quiet days")
     ap.add_argument("--from-year", type=int, default=FIRST_YEAR)
     ap.add_argument("--status", default=None, help="status file (default: status.json next to --json)")
     ap.add_argument("--csv-fallback", default=None,
                     help="CSV exported by the FMPM userscript ('Exporter CSV brut'), used for the years the "
-                         "official site doesn't answer (default: official-export.csv next to --json)")
+                         "official site doesn't answer (default: official-export.csv next to --json or in pipeline/)")
     args = ap.parse_args()
 
     out_path = Path(args.json)
     status_path = Path(args.status) if args.status else out_path.parent / "status.json"
-    csv_path = Path(args.csv_fallback) if args.csv_fallback else here / "official-export.csv"
+    default_csv = (out_path.parent / "official-export.csv") if is_vercel else (here / "official-export.csv")
+    csv_path = Path(args.csv_fallback) if args.csv_fallback else default_csv
     fallback = read_userscript_csv(csv_path)
     seed_path = Path(args.seed) if args.seed else out_path
     seed = json.loads(seed_path.read_text("utf-8"))["data"] if seed_path.exists() else []
@@ -327,8 +359,10 @@ def main() -> int:
             else:
                 by_key[k] = t
     unkeyed = [t for t in seed if not (isinstance(t.get("ord"), int) and isinstance(t.get("year"), int))]
+    seed_per_year = Counter(t["year"] for t in seed if isinstance(t.get("year"), int))
 
-    this_year = dt.date.today().year
+    today = dt.date.today()
+    this_year = today.year
     official: list[dict] = []
     reachable_years = 0
     from_csv: list[int] = []
@@ -340,6 +374,11 @@ def main() -> int:
             from_csv.append(year)
             print(f"  official {year}: site unreachable, using {len(rows)} rows from {csv_path.name}")
         if rows is not None:
+            prev_n = seed_per_year.get(year, 0)
+            if prev_n >= 20 and len(rows) < 0.5 * prev_n:
+                print(f"  ! official {year}: anomalous drop ({len(rows)} vs {prev_n} in seed), keeping seed rows",
+                      file=sys.stderr)
+                continue
             reachable_years += 1
             official += rows
     if reachable_years == 0:
@@ -352,11 +391,16 @@ def main() -> int:
                                             or seen.add((r["year"], r["ord"], author_key(r["author"]))))]
     reused = {k for k, n in Counter((r["year"], r["ord"]) for r in official).items() if n > 1}
 
-    # Which years need OPAC details: theses we don't know yet, or known ones with no rapporteur
-    # in the last 3 years (the library often catalogues a thesis weeks after it is published).
-    need_opac = sorted({r["year"] for r in official
-                        if (r["year"], r["ord"]) not in by_key
-                        or (r["year"] >= this_year - 2 and not by_key[(r["year"], r["ord"])].get("rapporteur"))})
+    # Which years need OPAC details: always check years that gained a brand-new thesis;
+    # re-check older incomplete recent years only on Mondays (or --force-opac) to avoid daily OPAC load.
+    new_years = {r["year"] for r in official if (r["year"], r["ord"]) not in by_key}
+    check_incomplete = args.force_opac or today.weekday() == 0
+    incomplete_years = ({r["year"] for r in official
+                         if r["year"] >= this_year - 2
+                         and (r["year"], r["ord"]) in by_key
+                         and not by_key[(r["year"], r["ord"])].get("rapporteur")}
+                        if check_incomplete else set())
+    need_opac = sorted(new_years | incomplete_years)
     opac: dict[tuple[int, int], dict] = {}
     if not args.no_opac and need_opac:
         print(f"opac enrichment for years: {need_opac}")
@@ -382,7 +426,8 @@ def main() -> int:
             continue
         if row["href"]:
             old["href"] = row["href"]
-        if not old.get("title"):
+        old_title = (old.get("title") or "").strip()
+        if (not old_title or old_title.endswith(("…", "..."))) and row["title"] and len(row["title"]) > len(old_title):
             old["title"] = row["title"]
         if not old.get("rapporteur") and key in opac:
             fresh = make_record({**row, "title": old.get("title") or row["title"],

@@ -119,6 +119,7 @@ def main():
         return
 
     # 1-2. pages de garde
+    cover_changed = False
     with tempfile.TemporaryDirectory() as work:
         page_dir, tmp = Path(work) / 'p1', Path(work) / 'tmp'
         page_dir.mkdir(), tmp.mkdir()
@@ -135,12 +136,15 @@ def main():
             row = pdg.cover_row(o, page_dir / f'{name}.txt', page_dir / f'{name}.png')
             print(f"  {name} : {row['Lecture']} · {row['Règle']} · président {row['Président'] or '?'} · rapporteur {row['Rapporteur'] or '?'}")
             if k in cover_by_key:
-                cover_by_key[k].update(row)
+                if any((cover_by_key[k].get(c) or '') != (row.get(c) or '') for c in cover_cols):
+                    cover_by_key[k].update(row)
+                    cover_changed = True
             else:
                 cover_by_key[k] = row
                 cover_rows.append(row)
+                cover_changed = True
             time.sleep(PAUSE)
-    if not args.dry_run:
+    if cover_changed and not args.dry_run:
         write_csv(COVER, cover_cols, sorted(cover_rows, key=lambda r: (-key(r)[0], key(r)[1])))
 
     # 3. vote (même règles que classer_fmpm.py ; pas de couche These2.0 dans ce dépôt public)
@@ -150,6 +154,7 @@ def main():
     first_of = {}
     for o in official:
         first_of.setdefault((o['Année'], cfm.author_key(o['Auteur']), sp.norm(o['Titre'])), o['N°'])
+    vote_cols = [c for c in spe_cols if c != 'Note']
     added, summary = 0, []
     for o in targets:
         row = cfm.classify(o, ctx, first_of[(o['Année'], cfm.author_key(o['Auteur']), sp.norm(o['Titre']))])
@@ -159,6 +164,9 @@ def main():
             row.update({'Statut': 'à vérifier', 'Raison (à vérifier)': "n° donné à deux thèses : à quelle thèse est "
                         "la page de garde ? (archive/specialites/pdf-partage.csv du dépôt achma-learning/these)"})
         old = next((r for r in spe_rows if key(r) == key(o) and cfm.author_key(r['Auteur']) == cfm.author_key(o['Auteur'])), None)
+        if old and all((old.get(c) or '') == (row.get(c) or '') for c in vote_cols):
+            print(f"  → {o['Année']}-{o['N°']} inchangée (PDF toujours non lu)")
+            continue
         first = auto_date(old) if old else None
         row['Note'] = '; '.join(x for x in (AUTO + (first or today).isoformat()
                                              + ('' if not first else f', revotée le {today.isoformat()}'), row['Note']) if x)
@@ -171,11 +179,12 @@ def main():
         summary.append(row)
         print(f"  → {o['Année']}-{o['N°']} {row['Spécialité FMPM'] or '(aucune)'} · {row['Statut']} · {row['Source retenue']}")
     if args.dry_run:
-        output(changed=False, count=len(targets))
+        output(changed=False, count=len(summary))
         return
-    write_csv(SPE, spe_cols, sorted(spe_rows, key=lambda r: (-key(r)[0], key(r)[1])))
-    output(changed=True, count=len(targets))
-    write_summary(summary, added)
+    if summary:
+        write_csv(SPE, spe_cols, sorted(spe_rows, key=lambda r: (-key(r)[0], key(r)[1])))
+        write_summary(summary, added)
+    output(changed=bool(summary) or cover_changed, count=len(summary))
 
 
 def output(changed, count):

@@ -1,39 +1,65 @@
-# Thèses de médecine au Maroc : recherche
+# theses-maroc
+
 ### my friend project : https://these-maker.vercel.app/
 
----
-Moteur de recherche des thèses soutenues dans les facultés de médecine marocaines : FMPM Marrakech, FMPR Rabat (médecine et pharmacie) et FMP Fès. Il sert à vérifier qu'un sujet n'a pas déjà été traité.
+> Public search engine, interactive stats dashboard, and self-updating browser userscripts for ~31,000 Moroccan medical theses (Marrakech, Rabat, Fès), refreshed daily for Marrakech (FMPM).
 
-- **Page :** `index.html`. Elle lit les CSV du dossier `archive/`.
-- **Recherche en direct sur le site de la FMPM (toujours à jour) :** userscripts dans [`userscripts/`](userscripts/README.md) — voir plus bas.
-- **Spécialités :** les thèses sont classées selon la [liste officielle des spécialités de la FMPM](archive/specialites/liste-specialites-fmpm-2024.pdf) (42 spécialités : médecine, chirurgie, biologie ; en texte brut : [`specialites-fmpm.txt`](archive/specialites/specialites-fmpm.txt)), par correspondance avec le libellé de chaque source — 97 % des thèses de Fès, une partie des thèses de pharmacie de Rabat. Thèses de Marrakech : classement final [`archive/fmpm/theses-fmpm-specialites.csv`](archive/fmpm/theses-fmpm-specialites.csv) — le jury imprimé sur la page de garde de chaque thèse (rapporteur et président, [`theses-fmpm-page-de-garde.csv`](archive/fmpm/theses-fmpm-page-de-garde.csv)), la catégorie de la bibliothèque et le titre votent, le rapporteur pesant le plus ; chaque thèse a un statut — `statut:confirmee` (3 535), `statut:probable` (473), `statut:"a verifier"` (5 : 3 égalités, 2 sans source) ; spécialités devinées marquées « ? ». Aucune liste officielle ne donne la spécialité d'une thèse : c'est la réponse la plus probable, pas une donnée de la faculté. Recherche `spe:"oncologie medicale"`, `option:chirurgie`. Règles et table : [`archive/specialites/`](archive/specialites/README.md).
-- **Sources et limites :** [`archive/sources-theses-maroc.md`](archive/sources-theses-maroc.md)
-- **En local :** `python3 -m http.server`, puis http://localhost:8000/
+**Quick start:** 1. open [achma-learning.github.io/theses-maroc](https://achma-learning.github.io/theses-maroc/) (or clone & run `python3 -m http.server`) · 2. install [`v3-ultra.user.js`](https://raw.githubusercontent.com/achma-learning/theses-maroc/main/userscripts/v3-ultra.user.js) in Tampermonkey/Violentmonkey · 3. search any topic, specialty, or supervisor across all years.
 
-Dans la page : recherche sans accents (`diabete` trouve « DIABÈTE »), filtres faculté / années, graphique par année. Les noms de rapporteurs, spécialités et mots-clés sont **cliquables** ; le panneau **🧭 Affiner** compte, pour les résultats, les spécialités et les rapporteurs les plus fréquents ; **🗂 Fiche** ouvre une thèse avec son propre lien (`#fiche=fmpm-2024-5`). Syntaxe complète : bouton **?**.
+![FMPM live userscript charts in the catalogue footer](./userscripts/captures/v0.1-diagrams.png)
 
-Les données sont les listes que les facultés publient déjà (titre, auteur, année, rapporteur). Les résumés et les PDF ne sont pas republiés : la page renvoie vers les sources officielles. Vérifiez toujours un sujet sur [Toubkal](https://toubkal.imist.ma/search).
+## What it is
 
-## Userscripts pour le site officiel de la FMPM
+Checking whether a medical thesis topic has already been defended in Morocco usually means digging through separate, slow faculty websites. This public repo publishes a zero-dependency GitHub Pages site (`index.html` for all 4 faculty lists, `these2/` for the interactive Marrakech search and stats dashboard) plus a daily GitHub Actions pipeline that reads newly published FMPM theses, OCRs their PDF cover pages, classifies them into FMPM's 42 official specialties, and keeps the public userscripts and [`achma-learning/these2.0`](https://github.com/achma-learning/these2.0) in sync.
 
-Deux scripts qui s'exécutent **sur** le catalogue officiel (https://wd.fmpm.uca.ma/biblio/theses/Accueil.html) et relisent toutes les années en direct :
+The one weird thing: the entire frontend is plain HTML/CSS/JS with zero build step, and every guessed specialty is explicitly flagged with `?` so you never confuse a guess with an official faculty label.
 
-- [`userscripts/v0-stable.js`](userscripts/v0-stable.js) — barre de recherche en haut + export CSV brut.
-- [`userscripts/v0.1-diagrams.js`](userscripts/v0.1-diagrams.js) — la même barre en haut + **diagrammes dynamiques en pied de page** qui suivent la recherche : thèses par année, spécialités FMPM (barres par option teintées par statut, comptage principal ou fractionnaire, carte spécialité × année), type d'étude, hôpitaux cités, titres en anglais, mots fréquents. **C'est la [version Greasy Fork](https://greasyfork.org/scripts/600588)**, synchronisée automatiquement depuis ce fichier (installable en un clic). Le dossier `userscripts/` est une copie identique de celui du dépôt `achma-learning/these`.
+## Install & run
 
-**Lancer :** ouvrir le catalogue → **F12** → **Console** → coller tout le fichier → **Entrée** ; ou le coller comme nouveau script dans un gestionnaire de userscripts (Tampermonkey, Violentmonkey). Détails : [`userscripts/README.md`](userscripts/README.md).
+**Use online (no install):**
+- Multi-faculty search: <https://achma-learning.github.io/theses-maroc/>
+- Marrakech (FMPM) search & stats: <https://achma-learning.github.io/theses-maroc/these2/> · [`dashboard.html`](https://achma-learning.github.io/theses-maroc/these2/dashboard.html)
 
-![v0-stable : recherche « lupus » sur le site officiel](userscripts/captures/v0-stable.png)
+**Install the FMPM live userscript (Tampermonkey / Violentmonkey):**
+- **Recommended (auto-updates):** [Install `v3-ultra.user.js` (v3.0.0)](https://raw.githubusercontent.com/achma-learning/theses-maroc/main/userscripts/v3-ultra.user.js)
+- **Greasy Fork (`v0.1-diagrams`):** [Greasy Fork #600588](https://greasyfork.org/scripts/600588) (synced from `userscripts/v0.1-diagrams.js`)
 
-![v0.1-diagrams : diagrammes en pied de page](userscripts/captures/v0.1-diagrams.png)
+**Run locally (Python 3.12+ for pipeline, Node 22+ for userscript tests):**
 
-## These2.0 FMPM — recherche + tableau de bord (`these2/`)
+```bash
+git clone https://github.com/achma-learning/theses-maroc.git
+cd theses-maroc
+python3 -m http.server                              # preview at http://localhost:8000/
 
-Moteur de recherche et statistiques des ≈ 4 000 thèses de Marrakech, classées dans les 42 spécialités officielles de la FMPM (les 42 apparaissent dans le tableau de bord ; classement « probable » ou « à vérifier » marqué « ? », hachuré dans les graphiques). Fusionné ici depuis l'ancien dépôt `these2.0` (conservé en branche `old`).
+pip install -r pipeline/scripts/requirements.txt
+python3 pipeline/scripts/update_theses.py           # refresh these2/data/theses.json
+python3 pipeline/scripts/build_charts.py            # rebuild these2/stats/ PNGs + stats.json
+node userscripts/tests/run.js                       # 22 offline Playwright userscript tests
+```
 
-- **Site :** `these2/index.html` (recherche) et `these2/dashboard.html` (graphiques cliquables).
-- **Visuels :** [`visuals/`](visuals/) — les mêmes graphiques, ouverts depuis le bouton 📊 de la page d'accueil (données lues dans `these2/`).
-- **Mise à jour quotidienne :** `.github/workflows/update-these2.yml`, chaque jour à 04:17 UTC, relit le site officiel de la FMPM ; données et graphiques ne sont réécrits (et publiés le jour même) que si le site a changé ; les jours sans changement, rien n'est enregistré, sauf la date de contrôle (`these2/data/status.json`) le lundi, qui empêche aussi GitHub de couper la tâche après 60 jours d'inactivité. Lancement manuel : Actions → *Update These2.0 data* → Run workflow.
-- **À chaque visite :** les pages relisent `these2/data/*.json` sans cache (`cache: "no-cache"`), donc elles montrent toujours la dernière version publiée, avec « vérifié le … » (⚠ si le contrôle a plus de 9 jours). Le site officiel n'envoie pas d'en-tête CORS : un navigateur ne peut pas le relire lui-même, d'où le contrôle côté GitHub Actions.
-- **Code du pipeline :** `pipeline/scripts/` (Python : `update_theses.py`, `specialites.py`, `build_charts.py`, `reclassify.py`) ; contexte détaillé : `pipeline/CONTEXT-these2.md`.
-- **Spécialités :** `specialites.py` prend d'abord le classement final `archive/fmpm/theses-fmpm-specialites.csv` (statut confirmée / vérifiée / probable / à vérifier) ; seules les thèses absentes de ce fichier passent par la catégorie de la bibliothèque, le rapporteur puis le titre. Après une mise à jour de ce fichier : `python pipeline/scripts/reclassify.py` puis `python pipeline/scripts/build_charts.py --json these2/data/theses.json --out these2/stats` (sans relire les sites).
+No environment variables are required.
+
+## Usage
+
+Open `http://localhost:8000/`, press `/` to focus search, and try:
+
+```text
+diabete spe:"endocrinologie" annee:2022-2026
+```
+
+Click any supervisor name, specialty, or year bar to filter in place, open **🗂 Fiche** for a shareable link (`#fiche=fmpm-2024-5`), or click **Exporter CSV** for your literature review. On the official FMPM site (`https://wd.fmpm.uca.ma/biblio/theses/Accueil.html`), `v3-ultra.user.js` injects the same live search (including rapporteurs), a 2006→current-year ribbon, interactive charts, and a bottom-left navigation dock on thesis PDFs.
+
+## What's new
+
+- **2026-12-30** — shipped self-updating `v3-ultra.user.js` (`v3.0.0`), fixed daily false revote commits on 404 PDFs, backfilled 520 cover-page jurys (`3,996/4,018` theses now have `rapporteur`), hardened HTTP retries and workflow keep-alives, and made `index.html` auto-merge live FMPM theses. [Full changelog →](./CHANGELOG.md)
+
+## Why I built this
+
+I needed a public, always-up-to-date place where Moroccan medical students can search past theses and see specialty trends without hitting broken faculty pages or running Python scripts themselves. Hosting the static pages, daily OCR classifier, and public userscript mirror together means everything stays current on its own.
+
+## See also
+
+- [`CONTEXT.md`](./CONTEXT.md) — for AI assistants joining the project
+- [`CHANGELOG.md`](./CHANGELOG.md) — what shipped when
+- [`archive/sources-theses-maroc.md`](./archive/sources-theses-maroc.md) — sources, methodology, and known gaps
+- [`userscripts/README.md`](./userscripts/README.md) — all userscript versions, archive, and tests

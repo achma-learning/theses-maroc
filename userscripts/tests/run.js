@@ -14,14 +14,21 @@ const fs = require('fs'), path = require('path'), os = require('os');
 
 function loadPlaywright() {
   try { return require('playwright'); } catch { /* not local */ }
-  const g = require('child_process').execSync('npm root -g').toString().trim();
-  return require(path.join(g, 'playwright'));
+  const { execSync } = require('child_process');
+  try {
+    const g = execSync('npm root -g').toString().trim();
+    return require(path.join(g, 'playwright'));
+  } catch { /* not global npm */ }
+  if (!process.env.PLAYWRIGHT_BROWSERS_PATH && fs.existsSync('/opt/ms-playwright'))
+    process.env.PLAYWRIGHT_BROWSERS_PATH = '/opt/ms-playwright';
+  const pyPkg = execSync('python3 -c "import playwright, pathlib; print(pathlib.Path(playwright.__file__).parent / \'driver\' / \'package\')"').toString().trim();
+  return require(pyPkg);
 }
 const { chromium } = loadPlaywright();
 
 const DIR = __dirname, US = path.join(DIR, '..'), OUT = path.join(DIR, 'out');
 const FIX = f => fs.readFileSync(path.join(DIR, 'fixtures', f));
-const SRC = { v2: 'v2-ultra.js', v01: 'v0.1-diagrams.js', v0: 'v0-stable.js' };
+const SRC = { v3: 'v3-ultra.user.js', v2: 'v2-ultra.js', v01: 'v0.1-diagrams.js', v0: 'v0-stable.js' };
 const CODE = Object.fromEntries(Object.entries(SRC).map(([k, f]) => [k, fs.readFileSync(path.join(US, f), 'utf8')]));
 const SITE = 'https://wd.fmpm.uca.ma/biblio/theses/';
 const ARGS = new Set(process.argv.slice(2));
@@ -530,14 +537,103 @@ async function offline(browser) {
       await c.close();
     }
   });
+  await test('v3-ultra : métadonnées (.user.js, @version = VERSION, @downloadURL / @updateURL GitHub Raw, archives)', async () => {
+    const head = CODE.v3.split('==/UserScript==')[0];
+    const ver = head.match(/@version\s+(\S+)/)[1];
+    eq(ver, CODE.v3.match(/const VERSION = '([^']+)'/)[1], 'VERSION v3');
+    const rawUrl = 'https://raw.githubusercontent.com/achma-learning/theses-maroc/main/userscripts/v3-ultra.user.js';
+    assert(head.includes(`@downloadURL  ${rawUrl}`), '@downloadURL .user.js');
+    assert(head.includes(`@updateURL    ${rawUrl}`), '@updateURL .user.js');
+    assert(/@match\s+https:\/\/wd\.fmpm\.uca\.ma\/biblio\/theses\/\*/.test(head), '@match https');
+    assert(/@grant\s+none/.test(head) && /@noframes/.test(head) && !/@exclude/.test(head), '@grant none + @noframes + PDF inclus');
+    assert(!/@(updateURL|downloadURL)/.test(CODE.v0.split('==/UserScript==')[0]), 'v0-stable 1.2.2 sans URL Greasy Fork erronée');
+    for (const f of ['v0-stable-1.2.1.js', 'v0.1-diagrams-1.2.1.js', 'v2-ultra-2.0.2.js'])
+      assert(fs.existsSync(path.join(US, 'archive', f)), `archive présente : ${f}`);
+  });
+
+  await test('v3-ultra : orthographe normalisée, recherche/filtre/diagramme rapporteurs, CSV résultats (15 colonnes) et dock PDF', async () => {
+    const c = await fakeContext(browser, T2026);
+    const speLines = FIX('specialites-extrait.csv').toString('utf8').trim().split('\n');
+    c.fake.spe = [speLines[0] + ',Rapporteur,Président'].concat(speLines.slice(1).map(l => {
+      if (/^2026,4,/.test(l)) return `${l},S.KADDOURI,M.ZYANI`;
+      if (/^2026,7,/.test(l)) return `${l},M. KHOUCHANI,H. ASMOUKI`;
+      if (/^2026,15,/.test(l)) return `${l},M.KHOUCHANI,A. BENJELLOUN`;
+      if (/^2026,36,CHEKROUNI/.test(l)) return `${l},Pr. R.BENELKHAIAT,B. FINECH`;
+      return `${l},,`;
+    })).join('\n');
+    const p = await openWith(c, `${SITE}annee-htm/2026.htm`, 'v3');
+    await waitIdle(p);
+    await p.waitForFunction(() => document.querySelectorAll('.fmpm-u-badges[data-v="3"]').length > 100);
+    const badges = await p.evaluate(() => [...document.querySelectorAll('.fmpm-u-badges')].map(b => b.textContent).join(' | '));
+    assert(/Pneumo-phtisiologie/.test(badges) && !/Pneumophtysiologie/.test(badges), 'coquille Pneumophtysiologie corrigée');
+    assert(!/Anesthésie- Réanimation/.test(badges), 'espace superflu Anesthésie-Réanimation corrigé');
+    // M. KHOUCHANI et M.KHOUCHANI fusionnés en « Pr M. KHOUCHANI » (sans perdre l'initiale M.)
+    const topRapp = await p.evaluate(() => [...document.getElementById('fmpm-diagrams-host').shadowRoot.querySelectorAll('#c-rapp [data-rapp]')].map(g => [g.dataset.rapp, g.dataset.tip]));
+    const kh = topRapp.find(([k]) => k === 'Pr M. KHOUCHANI');
+    assert(kh && /Pr M\. KHOUCHANI : 2/.test(kh[1]), `fusion M. KHOUCHANI / M.KHOUCHANI : ${JSON.stringify(topRapp)}`);
+    // Recherche par nom de rapporteur + filtre rapporteur au clic + CSV résultats à 15 colonnes
+    await bar(p, r => { const q = r.getElementById('q'); q.value = 'khouchani'; q.dispatchEvent(new Event('input')); });
+    await p.waitForTimeout(350);
+    eq(await bar(p, r => r.querySelectorAll('#res li').length - 1), 2, '2 thèses trouvées en cherchant le rapporteur « khouchani »');
+    const { text } = await downloadText(p, () => bar(p, r => r.getElementById('export2').click()));
+    assert(text.startsWith('\uFEFF' + HEADER + ',Spécialité FMPM,Option FMPM,Statut,Confiance,Spécialité secondaire,Signalement,Fiche These2.0,Rapporteur,Président\n'), 'en-tête CSV résultats v3 (15 colonnes)');
+    assert(/Pneumo-phtisiologie/.test(text) && /Analyses biologiques médicales/.test(text) && /M\. KHOUCHANI/.test(text) && /H\. ASMOUKI/.test(text), 'spécialités normalisées + jury dans CSV résultats');
+    await bar(p, r => { const q = r.getElementById('q'); q.value = ''; q.dispatchEvent(new Event('input')); });
+    await p.waitForTimeout(250);
+    await p.evaluate(() => document.getElementById('fmpm-diagrams-host').shadowRoot.querySelector('#c-rapp [data-rapp="Pr M. KHOUCHANI"]').dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    await p.waitForTimeout(250);
+    eq(await bar(p, r => [...r.querySelectorAll('#chips [data-f]')].map(x => x.dataset.f)), ['year', 'rapp'], 'puce filtre rapporteur active');
+    eq(await bar(p, r => r.querySelectorAll('#res li').length - 1), 2, 'filtre rapporteur = 2 résultats');
+    // Dock PDF affiche l'encadrant
+    const pdf = await openWith(c, `${SITE}annee-htm/FT/2026/these36-26.pdf`, 'v3');
+    await pdf.evaluate(() => document.getElementById('fmpm-ultra-dock').shadowRoot.getElementById('tog').click());
+    await pdf.waitForFunction(() => /encadrant : Pr\. R\.BENELKHAIAT/.test(document.getElementById('fmpm-ultra-dock').shadowRoot.getElementById('info').textContent));
+    eq(c.fake.errors, [], 'erreurs JavaScript v3');
+    await c.close();
+  });
+
+  await test('v3-ultra : rafraîchissement intelligent (2 h) si thèse récente absente des spécialités, bouton « Relire les spécialités », remplacement de v2-ultra', async () => {
+    const c = await fakeContext(browser, T2026);
+    const p = await openWith(c, `${SITE}Accueil.html`, 'v3');
+    await waitIdle(p);
+    await p.waitForFunction(() => /classées/.test(document.getElementById('fmpm-diagrams-host').shadowRoot.getElementById('c-kpi').textContent));
+    // Vieillir le cache spe3 de 3 h (< 24 h, >= 2 h) et retirer une thèse de 2026 du cache pour simuler une nouvelle thèse publiée
+    await p.evaluate(() => {
+      const k = 'fmpm-ultra-v1:spe3', s = JSON.parse(localStorage.getItem(k));
+      s.at -= 3 * 3600 * 1000;
+      s.rows = s.rows.filter(r => !(r[0] === 2026 && r[1] === '4'));
+      localStorage.setItem(k, JSON.stringify(s));
+    });
+    c.fake.log.length = 0;
+    const p2 = await openWith(c, `${SITE}Accueil.html`, 'v3');
+    await waitIdle(p2);
+    for (let i = 0; i < 50 && !c.fake.log.includes('SPE'); i++) await p2.waitForTimeout(100);
+    assert(c.fake.log.filter(x => x === 'SPE').length >= 1, 'spécialités relues automatiquement après 3 h car thèse récente absente du cache');
+    c.fake.log.length = 0;
+    await bar(p2, r => { r.getElementById('diag').open = true; r.querySelector('[data-act="spe"]').click(); });
+    await p2.waitForTimeout(300);
+    eq(c.fake.log.filter(x => x === 'SPE').length, 1, 'bouton « Relire les spécialités » relit uniquement GitHub');
+    eq(yearsLog(c), [], 'aucune page annuelle relue');
+    // Cohabitation : v2-ultra puis v3-ultra = v3 remplace v2 et affiche l'avertissement ; v3 puis v2 = v2 s'arrête
+    const p3 = await openWith(c, `${SITE}annee-htm/2026.htm`, 'v2');
+    await p3.waitForTimeout(200);
+    await p3.addScriptTag({ content: CODE.v3 });
+    await p3.waitForTimeout(400);
+    eq(await p3.evaluate(() => [...document.querySelectorAll('#fmpm-search-host')].map(h => h.dataset.version)), ['3.0.0'], 'v3 remplace la barre de v2');
+    assert(/ancienne version du script \(v2\.0\.2\)/.test(await bar(p3, r => r.getElementById('warn').textContent)), 'avertissement v2 active');
+    const p4 = await openWith(c, `${SITE}Accueil.html`, 'v3', 'v2', 'v01', 'v0');
+    eq(await p4.evaluate(() => [...document.querySelectorAll('#fmpm-search-host')].map(h => h.dataset.version)), ['3.0.0'], 'v2, v0.1 et v0 s’arrêtent derrière v3');
+    eq(c.fake.errors, [], 'erreurs JavaScript cohabitation v3');
+    await c.close();
+  });
 }
 
 // ---- Live tests (real site) -------------------------------------------------------------------------------------------
 async function live(browser) {
-  await test('LIVE : site officiel, toutes les années lues, spécialités chargées', async () => {
+  await test('LIVE : site officiel (v3-ultra), toutes les années lues, spécialités et rapporteurs chargés', async () => {
     const c = await browser.newContext({ viewport: { width: 1300, height: 900 }, locale: 'fr-FR' });
     c.fake = { errors: [] };
-    const p = await openWith(c, `${SITE}Accueil.html`, 'v2');
+    const p = await openWith(c, `${SITE}Accueil.html`, 'v3');
     await waitIdle(p, 240000);
     await bar(p, r => { r.getElementById('diag').open = true; });
     await p.waitForTimeout(300);
@@ -554,7 +650,7 @@ async function live(browser) {
     assert(cls >= 3500, `au moins 3 500 thèses classées (lu : ${cls})`);
     fs.mkdirSync(OUT, { recursive: true });
     await p.screenshot({ path: path.join(OUT, 'live-accueil.png') });
-    const y = await openWith(c, `${SITE}annee-htm/${thisYear - 1}.htm`, 'v2');
+    const y = await openWith(c, `${SITE}annee-htm/${thisYear - 1}.htm`, 'v3');
     await waitIdle(y, 120000);
     const info = await bar(y, r => r.getElementById('yearinfo').textContent);
     assert(new RegExp(`^${thisYear - 1} : \\d+ thèses en ligne`).test(info), `résumé de ${thisYear - 1} : ${info}`);
@@ -563,17 +659,17 @@ async function live(browser) {
   });
 }
 
-// ---- Real PDF in Chromium's viewer (v2 as an unpacked extension, like a userscript manager would inject it) -----------
+// ---- Real PDF in Chromium's viewer (v3 as an unpacked extension, like a userscript manager would inject it) -----------
 async function pdfLive() {
   await test('PDF LIVE : bouton dans le lecteur PDF de Chromium (these01-19.pdf)', async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fmpm-ext-'));
     const ext = path.join(tmp, 'ext');
     fs.mkdirSync(ext);
     fs.writeFileSync(path.join(ext, 'manifest.json'), JSON.stringify({
-      manifest_version: 3, name: 'FMPM v2 (test)', version: '1.0',
-      content_scripts: [{ matches: ['https://wd.fmpm.uca.ma/biblio/theses/*'], js: ['v2-ultra.js'], run_at: 'document_idle' }],
+      manifest_version: 3, name: 'FMPM v3 (test)', version: '1.0',
+      content_scripts: [{ matches: ['https://wd.fmpm.uca.ma/biblio/theses/*'], js: ['v3-ultra.user.js'], run_at: 'document_idle' }],
     }));
-    fs.copyFileSync(path.join(US, 'v2-ultra.js'), path.join(ext, 'v2-ultra.js'));
+    fs.copyFileSync(path.join(US, 'v3-ultra.user.js'), path.join(ext, 'v3-ultra.user.js'));
     const c = await chromium.launchPersistentContext(path.join(tmp, 'profile'), {
       headless: false, viewport: { width: 1200, height: 900 },
       args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`],

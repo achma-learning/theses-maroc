@@ -45,7 +45,9 @@ GROUPS = {
 GROUP_OF = {s: g for g, specs in GROUPS.items() for s in specs}
 UNCLASSIFIED = "Non classée"
 
-CLASSEMENT = Path(__file__).resolve().parents[2] / "archive" / "fmpm" / "theses-fmpm-specialites.csv"
+_HERE = Path(__file__).resolve().parent.parent
+CLASSEMENT = (_HERE / "json" / "theses-fmpm-specialites.csv") if (_HERE / "json").is_dir() \
+    else (_HERE.parent / "archive" / "fmpm" / "theses-fmpm-specialites.csv")
 FACT_STATUS = {"confirmée": "confirmée", "vérifiée": "vérifiée", "probable": "probable", "à vérifier": "à vérifier"}  # Statut -> specialiteSource
 GUESSES = ("rapporteur", "titre", "probable", "à vérifier")
 
@@ -58,10 +60,10 @@ def norm(s: str) -> str:
 
 
 def prof_key(name: str) -> str:
-    n = norm(name).upper()
-    n = re.sub(r"^\s*(PR|PROFESSEUR|DR)\.?\s+", "", n)
-    n = re.sub(r"\.\s*", ". ", n)
-    return re.sub(r"\s+", " ", n).strip()
+    n = re.sub(r"\.\s*", ". ", norm(name).upper())
+    while re.match(r"^\s*(?:PROFESSEURE?|PROF|PR|DOCTEUR|DR|MME|MLLE|MR)(?:\.\s+|\s+)", n):
+        n = re.sub(r"^\s*(?:PROFESSEURE?|PROF|PR|DOCTEUR|DR|MME|MLLE|MR)(?:\.\s+|\s+)", "", n)
+    return re.sub(r"\s+", " ", re.sub(r"\s*-\s*", "-", n)).strip()
 
 
 # --------------------------------------------------------------------------- title keyword rules
@@ -250,8 +252,31 @@ def load_facts(path: Path = CLASSEMENT) -> dict[tuple[int, int], dict[str, tuple
     return out
 
 
+def load_cover_jury(path: Path = CLASSEMENT) -> dict[tuple[int, int], dict[str, tuple[str, str]]]:
+    """{(year, n°): {author: (rapporteur, president)}} from theses-fmpm-specialites.csv (cover-page jury)."""
+    if not path.exists():
+        return {}
+    out: dict[tuple[int, int], dict[str, tuple[str, str]]] = {}
+    with open(path, encoding="utf-8-sig", newline="") as f:
+        for r in csv.DictReader(f):
+            rapp = (r.get("Rapporteur") or "").strip()
+            pres = (r.get("Président") or "").strip()
+            out.setdefault((int(r["Année"]), int(r["N°"])), {})[_person(r["Auteur"])] = (rapp, pres)
+    return out
+
+
+def _record_key(t: dict) -> tuple[int, int] | None:
+    m = PDF_KEY.search(t.get("href") or "")
+    if m:
+        return (2000 + int(m.group(2)), int(m.group(1)))
+    if isinstance(t.get("year"), int) and isinstance(t.get("ord"), int):
+        return (t["year"], t["ord"])
+    return None
+
+
 def classify_all(data: list[dict]) -> Counter:
-    """Set specialite / groupe / specialiteSource (/ specialiteConfiance) on every record."""
+    """Set specialite / groupe / specialiteSource (/ specialiteConfiance) on every record,
+    and backfill missing rapporteur / president from cover-page facts when OPAC has not catalogued them yet."""
     for t in data:
         for k in ("specialite", "groupe", "specialiteSource", "specialiteConfiance", "specialiteCatalogue"):
             t.pop(k, None)
@@ -260,16 +285,38 @@ def classify_all(data: list[dict]) -> Counter:
             t["category"] = None
         t.pop("categorySource", None)
 
-    # pass 0: cover page / manual check (theses-fmpm-specialites.csv)
+    # pass 0: cover page / manual check (theses-fmpm-specialites.csv) + cover-page jury backfill
     facts = load_facts()
-    # One thesis under a number: the PDF alone decides (older records spell authors differently).
+    cover_jury = load_cover_jury()
+    # One thesis under a number: the PDF / number alone decides (older records spell authors differently).
     # A number reused for two theses: pick the line of the same author, never the other thesis's.
     for t in data:
-        m = PDF_KEY.search(t.get("href") or "")
-        by_author = facts.get((2000 + int(m.group(2)), int(m.group(1)))) if m else None
+        k = _record_key(t)
+        if not k:
+            continue
+        author_id = _person(t.get("author", ""))
+        by_author_jury = cover_jury.get(k)
+        if by_author_jury:
+            j = next(iter(by_author_jury.values())) if len(by_author_jury) == 1 else by_author_jury.get(author_id)
+            if j:
+                rapp, pres = j
+                jury_updated = False
+                if not t.get("president") and pres:
+                    t["president"] = pres
+                    jury_updated = True
+                if not t.get("rapporteur") and rapp:
+                    t["rapporteur"] = rapp
+                    jury_updated = True
+                if jury_updated or (not t.get("profs") and (t.get("president") or t.get("rapporteur"))):
+                    seen_profs: list[str] = []
+                    for p in [t.get("president", ""), t.get("rapporteur", ""), *(t.get("jury") or []), *(t.get("membreAssocie") or [])]:
+                        if p and p not in seen_profs:
+                            seen_profs.append(p)
+                    t["profs"] = seen_profs
+        by_author = facts.get(k)
         if not by_author:
             continue
-        f = next(iter(by_author.values())) if len(by_author) == 1 else by_author.get(_person(t.get("author", "")))
+        f = next(iter(by_author.values())) if len(by_author) == 1 else by_author.get(author_id)
         if f:
             t["specialite"], t["specialiteSource"] = f
 
