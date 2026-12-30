@@ -6,22 +6,33 @@ no text layer, for OCR). One request at a time, resumable.
 Usage: python3 archive/fmpm/methode/fetch_page1.py <theses-fmpm-AAAA-AAAA.csv> <outdir> <tmpdir>
 Then: python3 archive/specialites/page_de_garde.py <outdir>
 Also imported by archive/specialites/classer_nouvelles.py (fetch_one) in achma-learning/theses-maroc."""
-import csv, os, re, subprocess, sys, time, urllib.request
+import csv, os, re, subprocess, sys, time, urllib.error, urllib.request
 UA = 'Mozilla/5.0 (these-research; one request at a time)'
+RETRY_CODES = {429, 500, 502, 503, 504}
 
 
-def get(url, rng=None):
+def get(url, rng=None, retries=3):
     h = {'User-Agent': UA}
     if rng:
         h['Range'] = rng
-    with urllib.request.urlopen(urllib.request.Request(url, headers=h), timeout=180) as r:
-        return r.status, r.headers, r.read()
+    for attempt in range(retries):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers=h), timeout=180) as r:
+                return r.status, r.headers, r.read()
+        except urllib.error.HTTPError as e:
+            if e.code not in RETRY_CODES or attempt + 1 >= retries:
+                raise
+            time.sleep(2 ** attempt)
+        except (urllib.error.URLError, TimeoutError, OSError):
+            if attempt + 1 >= retries:
+                raise
+            time.sleep(2 ** attempt)
 
 
 def tail_and_size(url, n):
     st, hd, body = get(url, f'bytes=-{n}')
     m = re.search(r'/(\d+)', hd.get('Content-Range', ''))
-    return body, (int(m.group(1)) if m else (len(body) if st == 200 else None))
+    return st, body, (int(m.group(1)) if m else (len(body) if st == 200 else None))
 
 
 def page1(pdf):
@@ -44,25 +55,29 @@ def fetch_one(url, key, out, tmp):
     ('range300k', 'range3000k', 'full'). Raises on a network or PDF error (HTTP 404: PDF not online)."""
     pdf = os.path.join(tmp, 'cur.pdf')
     try:
-        z, L = tail_and_size(url, 300_000)
+        st, z, L = tail_and_size(url, 300_000)
         t, how = '', ''
-        for head, tail in ((300_000, 300_000), (3_000_000, 1_000_000)):
-            if not L or head + tail >= L:
-                break
-            _, _, a = get(url, f'bytes=0-{head-1}')
-            if tail != len(z):
-                _, _, z = get(url, f'bytes={L-tail}-{L-1}')
-            b = bytearray(L)
-            b[:len(a)] = a
-            b[L-len(z):] = z
-            open(pdf, 'wb').write(b)
-            t, how = page1(pdf), f'range{head//1000}k'
-            if good(t):
-                break
-        if not good(t):
-            _, _, d = get(url)
-            open(pdf, 'wb').write(d)
+        if st == 200 and z:                                     # server ignored Range and returned the full PDF
+            open(pdf, 'wb').write(z)
             t, how = page1(pdf), 'full'
+        else:
+            for head, tail in ((300_000, 300_000), (3_000_000, 1_000_000)):
+                if not L or head + tail >= L:
+                    break
+                _, _, a = get(url, f'bytes=0-{head-1}')
+                if tail != len(z):
+                    _, _, z = get(url, f'bytes={L-tail}-{L-1}')
+                b = bytearray(L)
+                b[:len(a)] = a
+                b[L-len(z):] = z
+                open(pdf, 'wb').write(b)
+                t, how = page1(pdf), f'range{head//1000}k'
+                if good(t):
+                    break
+            if not good(t):
+                _, _, d = get(url)
+                open(pdf, 'wb').write(d)
+                t, how = page1(pdf), 'full'
         if len(t.strip()) < 40 or not JURY.search(t):          # jury seulement en image (≈ 2006-2013) → PNG pour l'OCR
             subprocess.run(['pdftoppm', '-f', '1', '-l', '1', '-r', '200', '-gray', '-png',
                             '-singlefile', pdf, os.path.join(out, key)], timeout=180,

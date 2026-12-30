@@ -631,6 +631,21 @@ function setDerived(rec) {
     rec.speConf = k.conf; rec.speSec = k.sec;
     rec.speParts = k.parts.length > 1 ? k.parts.map(([s, v]) => `${s} ${Math.round(100 * v)} %`).join(' · ') : '';
   }
+  const CLEAN_SPE = {
+    'Anesthésie- Réanimation': 'Anesthésie-Réanimation',
+    'Pneumophtysiologie': 'Pneumo-phtisiologie',
+    'Chirurgie Vasculaire Périphirique': 'Chirurgie vasculaire périphérique',
+    'Analyses biologies médicales': 'Analyses biologiques médicales',
+    'Anatomie-pathologique': 'Anatomie pathologique',
+    'Oncologie Médicale': 'Oncologie médicale',
+    'Réanimation Médicale': 'Réanimation médicale',
+    'Médecine Légale': 'Médecine légale',
+    'Chirurgie Thoracique': 'Chirurgie thoracique',
+    'Stomatologie et chirurgie Maxillo-faciale': 'Stomatologie et chirurgie maxillo-faciale',
+  };
+  const cleanSpe = s => CLEAN_SPE[s] || s || '';
+  const cleanOpt = o => (o === 'Spécialités de Biologie' ? 'Spécialités de biologie' : o || '');
+  rec.spe = cleanSpe(rec.spe); rec.opt = cleanOpt(rec.opt); rec.speSec = cleanSpe(rec.speSec);
   rec.nP = norm(rec.spe); rec.nO = norm(rec.opt); rec.nSt = norm(rec.speStatus);
   rec.nJ = norm([rec.pres, rec.jury].join(' ; '));
   rec.nK = norm(rec.kw);
@@ -752,14 +767,44 @@ async function fetchText(path) {
   return res.text();
 }
 
+function mergeLiveFmpm(doc) {
+  if (!doc || !Array.isArray(doc.data) || typeof loaded.fmpm !== 'number') return 0;
+  const fmpmSrc = SOURCES.find(s => s.id === 'fmpm');
+  if (!fmpmSrc) return 0;
+  const personKey = s => norm(s).replace(/[^a-z\s]/g, ' ').split(/\s+/).filter(Boolean).sort().join(' ');
+  const have = new Set(DB.filter(r => r.src === 'fmpm').map(r => `${r.year}|${+r.num}|${personKey(r.author)}`));
+  const extra = [];
+  for (const t of doc.data) {
+    if (!t || !t.year || !t.ord) continue;
+    const k = `${t.year}|${+t.ord}|${personKey(t.author || '')}`;
+    if (have.has(k)) continue;
+    have.add(k);
+    extra.push({
+      'Année': String(t.year),
+      'N°': String(t.ord),
+      'Auteur': t.author || '',
+      'Titre': t.title || '',
+      'PDF (texte intégral)': t.href && t.href !== 'not found' ? t.href : '',
+      'Article (résumé, 2006-2014)': '',
+    });
+  }
+  if (!extra.length) return 0;
+  const before = loaded.fmpm;
+  addRecords(fmpmSrc, extra);
+  loaded.fmpm = before + extra.length;
+  return extra.length;
+}
+
 async function loadAll() {
   const t0 = performance.now();
   const opt = f => f ? fetchText(f).then(parseCSV).catch(() => null) : null;   // in parallel; absent = fine
   const t2 = opt(T2_FMPM.file), fesSpec = opt(FES_SPEC.file), speTable = opt(SPE_TABLE.file), cover = opt(FMPM_COVER.file), cls = opt(FMPM_CLASS.file);
+  const liveFmpm = fetchText('these2/data/theses.json').then(JSON.parse).catch(() => null);
   await Promise.all(SOURCES.map(async s => {
     try { addRecords(s, parseCSV(await fetchText(s.file))); }
     catch (e) { loaded[s.id] = e; }
   }));
+  mergeLiveFmpm(await liveFmpm);
   applyLayers(await fesSpec, await speTable, await t2, await cover, await cls);
   afterLoad(performance.now() - t0);
 }
@@ -1462,6 +1507,7 @@ window.addEventListener('hashchange', () => {
   run(); syncFiche();
 });
 
+$('y2').placeholder = String(new Date().getFullYear());
 readHash();
 renderExternal();
 loadAll();

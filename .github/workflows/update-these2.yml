@@ -111,7 +111,7 @@ jobs:
         run: gh workflow run pages.yml --ref main
 
       - name: Keep the schedule alive
-        if: github.event_name == 'schedule'
+        if: always() && github.event_name == 'schedule'
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/update-these2.yml/enable"
